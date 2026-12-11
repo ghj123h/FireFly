@@ -1,8 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using AtCoder.Extension;
 
 namespace FireFly;
 
@@ -12,6 +10,7 @@ public static class Utils {
     /// <param name="a">The nonnull sequence sorted in nondecreasing order by a stable default total order.</param>
     /// <param name="x">The value whose lower bound is required.</param>
     /// <returns>The first index i such that a[i] is not less than x, or the sequence length if no such index exists.</returns>
+    [Obsolete("Use AtCoder.Extension LowerBound extension methods instead.")]
     public static int LowerBound<T>(IList<T> a, T x) {
         int l = 0, r = a.Count;
         while (l < r) {
@@ -29,6 +28,7 @@ public static class Utils {
     /// <param name="a">The nonnull sequence sorted in nondecreasing order by a stable default total order.</param>
     /// <param name="x">The value whose upper bound is required.</param>
     /// <returns>The first index i such that a[i] is greater than x, or the sequence length if no such index exists.</returns>
+    [Obsolete("Use AtCoder.Extension UpperBound extension methods instead.")]
     public static int UpperBound<T>(IList<T> a, T x) {
         int l = 0, r = a.Count;
         while (l < r) {
@@ -48,7 +48,7 @@ public static class Utils {
     public static int LongestStrictIncreasingSequence<T>(IEnumerable<T> a) {
         List<T> d = new();
         foreach (var x in a) {
-            int j = LowerBound(d, x);
+            int j = d.LowerBound(x, Comparer<T>.Default);
             if (j == d.Count) {
                 d.Add(x);
             } else {
@@ -64,7 +64,7 @@ public static class Utils {
     public static int LongestIncreasingSequence<T>(IEnumerable<T> a) {
         List<T> d = new();
         foreach (var x in a) {
-            int j = UpperBound(d, x);
+            int j = d.UpperBound(x, Comparer<T>.Default);
             if (j == d.Count) {
                 d.Add(x);
             } else {
