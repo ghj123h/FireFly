@@ -19,6 +19,13 @@ if (ModMath.GetInvs<Mod998244353>(2)[2] * 2 != 1 ||
     throw new InvalidOperationException("The FireFly modular arithmetic smoke check failed.");
 }
 
+LinearSieve sieve = new(12);
+if (sieve.Primes.Length != 5 || sieve.Phi()[12] != 4 || sieve.Mu()[12] != 0 ||
+    sieve.DivisorCount()[12] != 6 || sieve.DivisorSum()[12] != 28 ||
+    sieve.Sigma<StaticModInt<Mod998244353>>(2)[12] != 210) {
+    throw new InvalidOperationException("The FireFly linear sieve smoke check failed.");
+}
+
 BufferedReader br = new(Console.OpenStandardInput(), 1 << 16);
 BufferedWriter bw = new();
 int n = br.ReadInt32(), m = br.ReadInt32();
