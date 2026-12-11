@@ -1,17 +1,19 @@
-﻿using System.Collections;
+﻿using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 namespace FireFly.DS;
 
-/// <summary>Represents a sorted dictionary implemented as a red-black tree with O(log n) lookup and update operations; keys must be nonnull and the comparer must define a consistent total order.</summary>
-public class TreeMap<TKey, TValue> : IDictionary<TKey, TValue> {
-    private enum NodeColor {
-        Red,
-        Black
+/// <summary>Represents a sorted map implemented as a red-black tree with node-based iterator stability; keys must be nonnull and the comparer must define a consistent total order.</summary>
+public class TreeMap<TKey, TValue> : IDictionary<TKey, TValue>, IReadOnlyCollection<KeyValuePair<TKey, TValue>> {
+    internal enum NodeColor : byte {
+        Black = 0,
+        Red = 1,
+        Header = 2,
     }
 
-    // A. 内嵌的 private class Node 表示结点
-    private class Node {
+    internal sealed class Node {
         public TKey Key;
         public TValue Value;
         public Node? Left;
@@ -19,685 +21,888 @@ public class TreeMap<TKey, TValue> : IDictionary<TKey, TValue> {
         public Node? Parent;
         public NodeColor Color;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public Node(TKey key, TValue value, NodeColor color) {
+        public Node() {
+            Key = default!;
+            Value = default!;
+            Left = this;
+            Right = this;
+            Color = NodeColor.Header;
+        }
+
+        public Node(TKey key, TValue value) {
             Key = key;
             Value = value;
-            Color = color;
+            Color = NodeColor.Red;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public Node? Successor() {
+        public Node Successor() {
             if (Right != null) {
-                Node current = Right;
-                while (current.Left != null)
-                    current = current.Left;
-                return current;
+                Node p = Right;
+                while (p.Left != null) p = p.Left;
+                return p;
             }
             Node x = this;
-            Node? y = Parent;
-            while (y != null && x == y.Right) {
+            Node y = Parent!;
+            while (y.Color != NodeColor.Header && x == y.Right) {
                 x = y;
-                y = y.Parent;
+                y = y.Parent!;
             }
             return y;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public Node? Predecessor() {
+        public Node Predecessor() {
+            if (Color == NodeColor.Header) return Right!;
             if (Left != null) {
-                Node current = Left;
-                while (current.Right != null)
-                    current = current.Right;
-                return current;
+                Node p = Left;
+                while (p.Right != null) p = p.Right;
+                return p;
             }
             Node x = this;
-            Node? y = Parent;
-            while (y != null && x == y.Left) {
+            Node y = Parent!;
+            while (y.Color != NodeColor.Header && x == y.Left) {
                 x = y;
-                y = y.Parent;
+                y = y.Parent!;
             }
             return y;
         }
     }
 
-    // B. 内嵌的 public class Iterator 表示一个迭代器
-    /// <summary>Represents a position in a tree map in ascending key order; iterators must not be reused after the map is structurally modified.</summary>
-    public class Iterator {
-        private readonly TreeMap<TKey, TValue> _tree;
-        private Node? _node;
+    /// <summary>Represents a bidirectional position in a tree map in ascending key order; an iterator remains valid until its element is removed or the map is cleared.</summary>
+    public readonly struct Iterator : IEquatable<Iterator> {
+        internal readonly Node node;
 
-        // 构造函数是 internal 的，通过 object 传参以规避 CS0051 访问级别冲突
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal Iterator(TreeMap<TKey, TValue> tree, object? node) {
-            _tree = tree;
-            _node = (Node?)node;
-        }
+        internal Iterator(Node node) => this.node = node;
 
-        // Key 是只读属性
         /// <summary>Gets the key at the current position; the iterator must not be the past-the-end iterator.</summary>
-        public TKey Key {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get {
-                if (_node == null) {
-                    throw new InvalidOperationException("「迭代器当前为空，无法读取键。」");
-                }
-                return _node.Key;
-            }
-        }
+        public TKey Key => node.Key;
 
-        // Value 可读可写，与 Node 中的值绑定
-        /// <summary>Gets or sets the value at the current position; the iterator must not be the past-the-end iterator.</summary>
-        public TValue Value {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get {
-                if (_node == null) {
-                    throw new InvalidOperationException("「迭代器当前为空，无法读取值。」");
-                }
-                return _node.Value;
-            }
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            set {
-                if (_node == null) {
-                    throw new InvalidOperationException("「迭代器当前为空，无法写入值。」");
-                }
-                _node.Value = value;
-            }
-        }
+        /// <summary>Gets a mutable reference to the value at the current position; the iterator must not be the past-the-end iterator.</summary>
+        public ref TValue Value => ref node.Value;
 
-        /// <summary>Advances an iterator to its successor in O(log n) time.</summary>
-        /// <param name="it">The iterator to advance; it must not be null or past the end.</param>
-        /// <returns>An iterator to the next position, possibly the past-the-end position.</returns>
+        /// <summary>Gets whether this iterator is the past-the-end iterator.</summary>
+        public bool IsEnd => node.Color == NodeColor.Header;
+
+        /// <summary>Advances an iterator to its successor in amortized O(1) and worst-case O(log n) time.</summary>
+        /// <param name="it">The iterator to advance; it must not be the past-the-end iterator.</param>
+        /// <returns>An iterator to the next position, or the past-the-end iterator.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static Iterator operator ++(Iterator it) {
-            if (it._node == null) {
-                throw new InvalidOperationException("「迭代器已在末尾，无法向后移动。」");
-            }
-            return new Iterator(it._tree, it._node.Successor());
-        }
+        public static Iterator operator ++(Iterator it) => new(it.node.Successor());
 
-        /// <summary>Moves an iterator to its predecessor in O(log n) time.</summary>
-        /// <param name="it">The iterator to move; it must not be null, its tree must be nonempty, and a non-end iterator must not be at the beginning.</param>
-        /// <returns>An iterator to the preceding position; the past-the-end iterator moves to the last element.</returns>
+        /// <summary>Moves an iterator to its predecessor in amortized O(1) and worst-case O(log n) time.</summary>
+        /// <param name="it">The iterator to move; its map must be nonempty and it must not be at the beginning.</param>
+        /// <returns>An iterator to the preceding position; the past-the-end iterator moves to the largest element in O(1) time.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static Iterator operator --(Iterator it) {
-            if (it._node == null) {
-                Node? maxNode = it._tree.GetMaxNode();
-                if (maxNode == null) {
-                    throw new InvalidOperationException("「字典为空，无法向前移动。」");
-                }
-                return new Iterator(it._tree, maxNode);
-            }
+        public static Iterator operator --(Iterator it) => new(it.node.Predecessor());
 
-            Node? prev = it._node.Predecessor();
-            if (prev == null) {
-                throw new InvalidOperationException("「迭代器已在开头，无法向前移动。」");
-            }
-            return new Iterator(it._tree, prev);
-        }
-
-        /// <summary>Moves an iterator by an offset in O(abs(offset) log n) time.</summary>
-        /// <param name="it">The starting iterator; it must not be null.</param>
-        /// <param name="offset">The signed number of positions to move; it must not be int.MinValue, and the traversal must stay between the beginning and the past-the-end position.</param>
-        /// <returns>An iterator at the resulting position.</returns>
+        /// <summary>Returns the successor iterator in amortized O(1) and worst-case O(log n) time; this iterator must not be past the end.</summary>
+        /// <returns>An iterator to the next position, or the past-the-end iterator.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static Iterator operator +(Iterator it, int offset) {
-            if (offset == 0) return new Iterator(it._tree, it._node);
-            if (offset < 0) return it - (-offset);
+        public Iterator Next() => new(node.Successor());
 
-            Node? current = it._node;
-            for (int i = 0; i < offset; i++) {
-                if (current == null) throw new InvalidOperationException("「迭代器越界。」");
-                current = current.Successor();
+        /// <summary>Returns the predecessor iterator in amortized O(1) and worst-case O(log n) time; the map must be nonempty and this iterator must not be at the beginning.</summary>
+        /// <returns>An iterator to the preceding position; the past-the-end iterator moves to the largest element in O(1) time.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Iterator Prev() => new(node.Predecessor());
+
+        /// <summary>Returns an iterator advanced by a signed number of steps in O(abs(steps) + log n) time.</summary>
+        /// <param name="steps">The signed step count; all intermediate and final positions must remain within the map and its past-the-end sentinel.</param>
+        /// <returns>The iterator after moving <paramref name="steps"/> positions forward.</returns>
+        public Iterator Next(int steps) {
+            Node p = node;
+            if (steps >= 0) {
+                for (int i = 0; i < steps; i++) p = p.Successor();
+            } else {
+                for (int i = 0; i > steps; i--) p = p.Predecessor();
             }
-            return new Iterator(it._tree, current);
+            return new Iterator(p);
         }
 
-        /// <summary>Moves an iterator backward by an offset in O(abs(offset) log n) time.</summary>
-        /// <param name="it">The starting iterator; it must not be null.</param>
-        /// <param name="offset">The signed number of positions to move backward; it must not be int.MinValue, and the traversal must stay between the beginning and the past-the-end position.</param>
-        /// <returns>An iterator at the resulting position.</returns>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static Iterator operator -(Iterator it, int offset) {
-            if (offset == 0) return new Iterator(it._tree, it._node);
-            if (offset < 0) return it + (-offset);
-
-            Node? current = it._node;
-            for (int i = 0; i < offset; i++) {
-                if (current == null) {
-                    current = it._tree.GetMaxNode();
-                    if (current == null) throw new InvalidOperationException("「字典为空，无法向前移动。」");
-                } else {
-                    current = current.Predecessor();
-                    if (current == null) {
-                        throw new InvalidOperationException("「迭代器越界。」");
-                    }
-                }
+        /// <summary>Returns an iterator moved backward by a signed number of steps in O(abs(steps) + log n) time.</summary>
+        /// <param name="steps">The signed step count; all intermediate and final positions must remain within the map and its past-the-end sentinel.</param>
+        /// <returns>The iterator after moving <paramref name="steps"/> positions backward.</returns>
+        public Iterator Prev(int steps) {
+            Node p = node;
+            if (steps >= 0) {
+                for (int i = 0; i < steps; i++) p = p.Predecessor();
+            } else {
+                for (int i = 0; i > steps; i--) p = p.Successor();
             }
-            return new Iterator(it._tree, current);
-        }
-        /// <summary>Determines whether another object refers to the same underlying node; past-the-end iterators from different maps compare equal.</summary>
-        /// <param name="obj">The object to compare with this iterator.</param>
-        /// <returns>Whether <paramref name="obj"/> refers to the same underlying node, including a null end node.</returns>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public override bool Equals(object? obj) {
-            return obj is Iterator other && ReferenceEquals(_node, other._node);
+            return new Iterator(p);
         }
 
-        /// <summary>Computes a hash code for the current node position.</summary>
-        /// <returns>The hash code of the current node, or zero for the past-the-end position.</returns>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public override int GetHashCode() {
-            return _node?.GetHashCode() ?? 0;
+        /// <summary>Deconstructs the current entry into its key and value; the iterator must not be past the end.</summary>
+        /// <param name="key">Receives the key at the current position.</param>
+        /// <param name="value">Receives the value at the current position.</param>
+        public void Deconstruct(out TKey key, out TValue value) {
+            key = node.Key;
+            value = node.Value;
         }
 
-        /// <summary>Determines whether two iterators refer to the same underlying node; past-the-end iterators from different maps compare equal.</summary>
+        /// <summary>Determines whether this iterator refers to the same position as another iterator.</summary>
+        /// <param name="other">The iterator to compare with.</param>
+        /// <returns>Whether both iterators refer to the same underlying node or sentinel.</returns>
+        public bool Equals(Iterator other) => ReferenceEquals(node, other.node);
+
+        /// <summary>Determines whether this iterator refers to the same position as another object.</summary>
+        /// <param name="obj">The object to compare with.</param>
+        /// <returns>Whether <paramref name="obj"/> is an <see cref="Iterator"/> referring to the same underlying node or sentinel.</returns>
+        public override bool Equals(object? obj) => obj is Iterator other && ReferenceEquals(node, other.node);
+
+        /// <summary>Computes a hash code for the iterator position.</summary>
+        /// <returns>The hash code of the underlying node.</returns>
+        public override int GetHashCode() => RuntimeHelpers.GetHashCode(node);
+
+        /// <summary>Determines whether two iterators refer to the same position.</summary>
         /// <param name="left">The first iterator.</param>
         /// <param name="right">The second iterator.</param>
-        /// <returns>Whether both iterators are null or their underlying nodes are reference-equal.</returns>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool operator ==(Iterator? left, Iterator? right) {
-            if (ReferenceEquals(left, right)) return true;
-            if (left is null || right is null) return false;
-            return ReferenceEquals(left._node, right._node);
-        }
+        /// <returns>Whether both iterators refer to the same underlying node or sentinel.</returns>
+        public static bool operator ==(Iterator left, Iterator right) => ReferenceEquals(left.node, right.node);
 
-        /// <summary>Determines whether two iterators do not refer to the same underlying node.</summary>
+        /// <summary>Determines whether two iterators refer to different positions.</summary>
         /// <param name="left">The first iterator.</param>
         /// <param name="right">The second iterator.</param>
-        /// <returns>The negation of iterator equality.</returns>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool operator !=(Iterator? left, Iterator? right) {
-            return !(left == right);
-        }
+        /// <returns>Whether the iterators refer to different underlying nodes or sentinels.</returns>
+        public static bool operator !=(Iterator left, Iterator right) => !ReferenceEquals(left.node, right.node);
     }
 
-    private Node? _root;
-    private int _count;
-    private readonly IComparer<TKey> _comparer;
+    /// <summary>Enumerates a half-open range of entries in ascending key order in O(k + log n) time and O(1) auxiliary space.</summary>
+    public struct Enumerator : IEnumerator<KeyValuePair<TKey, TValue>> {
+        private readonly Node start;
+        private readonly Node end;
+        private Node? cur;
+        private bool started;
+
+        internal Enumerator(Node start, Node end) {
+            this.start = start;
+            this.end = end;
+            cur = null;
+            started = false;
+        }
+
+        /// <summary>Gets the key-value pair at the current position.</summary>
+        public KeyValuePair<TKey, TValue> Current => new(cur!.Key, cur.Value);
+
+        object IEnumerator.Current => Current;
+
+        /// <summary>Advances the enumerator to the next entry in amortized O(1) time.</summary>
+        /// <returns>Whether the enumerator moved to a valid entry.</returns>
+        public bool MoveNext() {
+            if (!started) {
+                started = true;
+                cur = start;
+            } else if (cur != end) {
+                cur = cur!.Successor();
+            }
+            return cur != end;
+        }
+
+        /// <summary>Resets the enumerator to before the first entry in its range.</summary>
+        public void Reset() {
+            cur = null;
+            started = false;
+        }
+
+        /// <summary>Releases enumerator resources.</summary>
+        public void Dispose() { }
+    }
+
+    /// <summary>Enumerates all entries of a tree map in descending key order in O(n) total time and O(1) auxiliary space.</summary>
+    public struct ReverseEnumerator : IEnumerator<KeyValuePair<TKey, TValue>> {
+        private readonly Node header;
+        private Node? cur;
+        private bool started;
+
+        internal ReverseEnumerator(Node header) {
+            this.header = header;
+            cur = null;
+            started = false;
+        }
+
+        /// <summary>Gets the key-value pair at the current position.</summary>
+        public KeyValuePair<TKey, TValue> Current => new(cur!.Key, cur.Value);
+
+        object IEnumerator.Current => Current;
+
+        /// <summary>Advances the enumerator to the previous entry in ascending key order in amortized O(1) time.</summary>
+        /// <returns>Whether the enumerator moved to a valid entry.</returns>
+        public bool MoveNext() {
+            if (!started) {
+                started = true;
+                cur = header.Right!;
+            } else if (cur != header) {
+                cur = cur!.Predecessor();
+            }
+            return cur != header;
+        }
+
+        /// <summary>Resets the enumerator to before the largest entry.</summary>
+        public void Reset() {
+            cur = null;
+            started = false;
+        }
+
+        /// <summary>Releases enumerator resources.</summary>
+        public void Dispose() { }
+    }
+
+    /// <summary>Represents a zero-allocation enumerable view over a half-open iterator range in ascending key order.</summary>
+    public readonly struct RangeEnumerable : IEnumerable<KeyValuePair<TKey, TValue>> {
+        private readonly Node first;
+        private readonly Node last;
+
+        internal RangeEnumerable(Node first, Node last) {
+            this.first = first;
+            this.last = last;
+        }
+
+        /// <summary>Returns an enumerator over the half-open range in ascending key order.</summary>
+        /// <returns>An enumerator for the range.</returns>
+        public Enumerator GetEnumerator() => new(first, last);
+
+        IEnumerator<KeyValuePair<TKey, TValue>> IEnumerable<KeyValuePair<TKey, TValue>>.GetEnumerator() => GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>Represents a zero-allocation enumerable view over a tree map in descending key order.</summary>
+    public readonly struct ReverseEnumerable : IEnumerable<KeyValuePair<TKey, TValue>> {
+        private readonly Node header;
+
+        internal ReverseEnumerable(Node header) => this.header = header;
+
+        /// <summary>Returns an enumerator over the map in descending key order.</summary>
+        /// <returns>A reverse enumerator for the map.</returns>
+        public ReverseEnumerator GetEnumerator() => new(header);
+
+        IEnumerator<KeyValuePair<TKey, TValue>> IEnumerable<KeyValuePair<TKey, TValue>>.GetEnumerator() => GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private readonly Node header;
+    private readonly IComparer<TKey> comparer;
+    private int count;
 
     /// <summary>Creates an empty tree map using the default key comparer.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public TreeMap() {
-        _comparer = Comparer<TKey>.Default;
-    }
+    public TreeMap() : this((IComparer<TKey>?)null) { }
 
-    /// <summary>Creates an empty tree map using the given key comparer.</summary>
+    /// <summary>Creates an empty tree map using the specified key comparer.</summary>
     /// <param name="comparer">The key comparer, or null to use the default comparer.</param>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TreeMap(IComparer<TKey>? comparer) {
-        _comparer = comparer ?? Comparer<TKey>.Default;
+        header = new Node();
+        this.comparer = comparer ?? Comparer<TKey>.Default;
     }
 
-    // C. 左旋的 private 方法
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void LeftRotate(Node x) {
-        if (x.Right == null) return;
-
-        Node y = x.Right;
-        x.Right = y.Left;
-
-        if (y.Left != null) {
-            y.Left.Parent = x;
-        }
-
-        y.Parent = x.Parent;
-
-        if (x.Parent == null) {
-            _root = y;
-        } else if (x == x.Parent.Left) {
-            x.Parent.Left = y;
-        } else {
-            x.Parent.Right = y;
-        }
-
-        y.Left = x;
-        x.Parent = y;
+    /// <summary>Creates a tree map populated with the given key-value pairs in O(n log n) time; duplicate keys keep the first inserted value.</summary>
+    /// <param name="items">The nonnull sequence of pairs to insert.</param>
+    /// <param name="comparer">The key comparer, or null to use the default comparer.</param>
+    public TreeMap(IEnumerable<KeyValuePair<TKey, TValue>> items, IComparer<TKey>? comparer = null) : this(comparer) {
+        foreach (var kv in items) Insert(kv.Key, kv.Value);
     }
 
-    // C. 右旋的 private 方法
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void RightRotate(Node x) {
-        if (x.Left == null) return;
+    /// <summary>Gets the number of entries in the map.</summary>
+    public int Count => count;
 
-        Node y = x.Left;
-        x.Left = y.Right;
+    /// <summary>Gets whether the map contains no entries.</summary>
+    public bool IsEmpty => count == 0;
 
-        if (y.Right != null) {
-            y.Right.Parent = x;
-        }
+    /// <summary>Gets the comparer used to order keys.</summary>
+    public IComparer<TKey> Comparer => comparer;
 
-        y.Parent = x.Parent;
+    /// <summary>Gets an iterator to the smallest key, or <see cref="End"/> when the map is empty.</summary>
+    public Iterator Begin => new(header.Left!);
 
-        if (x.Parent == null) {
-            _root = y;
-        } else if (x == x.Parent.Right) {
-            x.Parent.Right = y;
-        } else {
-            x.Parent.Left = y;
-        }
+    /// <summary>Gets the past-the-end sentinel iterator.</summary>
+    public Iterator End => new(header);
 
-        y.Right = x;
-        x.Parent = y;
-    }
+    /// <summary>Gets an iterator to the largest key, or <see cref="End"/> when the map is empty.</summary>
+    public Iterator Last => new(header.Right!);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void InsertFixup(Node z) {
-        while (z.Parent != null && z.Parent.Color == NodeColor.Red) {
-            if (z.Parent == z.Parent.Parent?.Left) {
-                Node? y = z.Parent.Parent.Right;
-                if (y != null && y.Color == NodeColor.Red) {
-                    z.Parent.Color = NodeColor.Black;
-                    y.Color = NodeColor.Black;
-                    z.Parent.Parent.Color = NodeColor.Red;
-                    z = z.Parent.Parent;
-                } else {
-                    if (z == z.Parent.Right) {
-                        z = z.Parent;
-                        LeftRotate(z);
-                    }
-                    z.Parent!.Color = NodeColor.Black;
-                    z.Parent.Parent!.Color = NodeColor.Red;
-                    RightRotate(z.Parent.Parent);
-                }
-            } else {
-                Node? y = z.Parent.Parent?.Left;
-                if (y != null && y.Color == NodeColor.Red) {
-                    z.Parent.Color = NodeColor.Black;
-                    y.Color = NodeColor.Black;
-                    z.Parent.Parent!.Color = NodeColor.Red;
-                    z = z.Parent.Parent;
-                } else {
-                    if (z == z.Parent.Left) {
-                        z = z.Parent;
-                        RightRotate(z);
-                    }
-                    z.Parent!.Color = NodeColor.Black;
-                    z.Parent.Parent!.Color = NodeColor.Red;
-                    LeftRotate(z.Parent.Parent);
-                }
-            }
-        }
-        _root!.Color = NodeColor.Black;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void DeleteFixup(Node? x, Node? xParent) {
-        while (x != _root && (x == null || x.Color == NodeColor.Black)) {
-            if (x == xParent?.Left) {
-                Node? w = xParent!.Right;
-                if (w != null && w.Color == NodeColor.Red) {
-                    w.Color = NodeColor.Black;
-                    xParent.Color = NodeColor.Red;
-                    LeftRotate(xParent);
-                    w = xParent.Right;
-                }
-                if ((w?.Left == null || w.Left.Color == NodeColor.Black) &&
-                    (w?.Right == null || w.Right.Color == NodeColor.Black)) {
-                    if (w != null) w.Color = NodeColor.Red;
-                    x = xParent;
-                    xParent = x?.Parent;
-                } else {
-                    if (w?.Right == null || w.Right.Color == NodeColor.Black) {
-                        if (w?.Left != null) w.Left.Color = NodeColor.Black;
-                        if (w != null) w.Color = NodeColor.Red;
-                        if (w != null) RightRotate(w);
-                        w = xParent.Right;
-                    }
-                    if (w != null) {
-                        w.Color = xParent.Color;
-                        if (w.Right != null) w.Right.Color = NodeColor.Black;
-                    }
-                    xParent.Color = NodeColor.Black;
-                    LeftRotate(xParent);
-                    x = _root;
-                }
-            } else {
-                Node? w = xParent?.Left;
-                if (w != null && w.Color == NodeColor.Red) {
-                    w.Color = NodeColor.Black;
-                    xParent!.Color = NodeColor.Red;
-                    RightRotate(xParent);
-                    w = xParent.Left;
-                }
-                if ((w?.Right == null || w.Right.Color == NodeColor.Black) &&
-                    (w?.Left == null || w.Left.Color == NodeColor.Black)) {
-                    if (w != null) w.Color = NodeColor.Red;
-                    x = xParent;
-                    xParent = x?.Parent;
-                } else {
-                    if (w?.Left == null || w.Left.Color == NodeColor.Black) {
-                        if (w?.Right != null) w.Right.Color = NodeColor.Black;
-                        if (w != null) w.Color = NodeColor.Red;
-                        if (w != null) LeftRotate(w);
-                        w = xParent!.Left;
-                    }
-                    if (w != null) {
-                        w.Color = xParent!.Color;
-                        if (w.Left != null) w.Left.Color = NodeColor.Black;
-                    }
-                    if (xParent != null) {
-                        xParent.Color = NodeColor.Black;
-                        RightRotate(xParent);
-                    }
-                    x = _root;
-                }
-            }
-        }
-        if (x != null) {
-            x.Color = NodeColor.Black;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Node? FindNode(TKey key) {
-        Node? current = _root;
-        while (current != null) {
-            int cmp = _comparer.Compare(key, current.Key);
-            if (cmp == 0) return current;
-            current = cmp < 0 ? current.Left : current.Right;
-        }
-        return null;
-    }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Node? GetMinNode() {
-        Node? current = _root;
-        if (current != null) {
-            while (current.Left != null) {
-                current = current.Left;
-            }
-        }
-        return current;
-    }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Node? GetMaxNode() {
-        Node? current = _root;
-        if (current != null) {
-            while (current.Right != null) {
-                current = current.Right;
-            }
-        }
-        return current;
-    }
-
-    /// <summary>Finds the first position whose key is not less than the given key in O(log n) time.</summary>
-    /// <param name="key">The search key; it must not be null.</param>
-    /// <returns>The first matching position, or the past-the-end iterator when no such position exists.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public Iterator LowerBound(TKey key) {
-        if (key == null) throw new ArgumentNullException(nameof(key));
-        Node? current = _root;
-        Node? result = null;
-
-        while (current != null) {
-            int cmp = _comparer.Compare(key, current.Key);
-            if (cmp <= 0) {
-                result = current;
-                current = current.Left;
-            } else {
-                current = current.Right;
-            }
-        }
-
-        return new Iterator(this, result);
-    }
-
-    /// <summary>Finds the first position whose key is greater than the given key in O(log n) time.</summary>
-    /// <param name="key">The search key; it must not be null.</param>
-    /// <returns>The first matching position, or the past-the-end iterator when no such position exists.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public Iterator UpperBound(TKey key) {
-        if (key == null) throw new ArgumentNullException(nameof(key));
-        Node? current = _root;
-        Node? result = null;
-
-        while (current != null) {
-            int cmp = _comparer.Compare(key, current.Key);
-            if (cmp < 0) {
-                result = current;
-                current = current.Left;
-            } else {
-                current = current.Right;
-            }
-        }
-
-        return new Iterator(this, result);
-    }
-
-    /// <summary>Gets an iterator to the smallest key in O(log n) time, or the past-the-end iterator when the map is empty.</summary>
-    public Iterator Begin => new(this, GetMinNode());
-    /// <summary>Gets the past-the-end iterator.</summary>
-    public Iterator End => new(this, null);
-
-    // ====================================================================
-    // 以下为 IDictionary<TKey, TValue> 的接口存根，用以保证代码能够顺利编译
-    // ====================================================================
-
-    /// <summary>Gets or sets a value in O(log n) time; getting a missing key inserts and returns the default value.</summary>
-    /// <param name="key">The key; it must not be null.</param>
-    /// <returns>The value associated with <paramref name="key"/>, or the inserted default value when the key was absent.</returns>
-    public TValue this[TKey key] {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    /// <summary>Gets a mutable reference to the value associated with a key in O(log n) time, inserting the default value if the key is absent.</summary>
+    /// <param name="key">The key to look up or insert; it must not be null.</param>
+    /// <returns>A reference to the stored value associated with <paramref name="key"/>.</returns>
+    public ref TValue this[TKey key] {
         get {
-            if (key == null) throw new ArgumentNullException(nameof(key));
-            Node? node = FindNode(key);
-            if (node != null) return node.Value;
-
-            TValue defaultValue = default!;
-            Add(key, defaultValue);
-            return defaultValue;
-        }
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        set {
-            if (key == null) throw new ArgumentNullException(nameof(key));
-            Node? node = FindNode(key);
-            if (node != null) {
-                node.Value = value;
-            } else {
-                Add(key, value);
-            }
+            Node? x = FindInsertPos(key, out Node p, out bool left);
+            if (x != null) return ref x.Value;
+            Node z = new(key, default!);
+            LinkAndFixInsert(z, p, left);
+            return ref z.Value;
         }
     }
 
-    /// <summary>Gets a newly allocated snapshot of the keys in ascending order in O(n) time.</summary>
-    public ICollection<TKey> Keys {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get {
-            List<TKey> keys = new List<TKey>(_count);
-            foreach (var kvp in this) keys.Add(kvp.Key);
-            return keys;
-        }
-    }
-
-    /// <summary>Gets a newly allocated snapshot of the values in ascending key order in O(n) time.</summary>
-    public ICollection<TValue> Values {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get {
-            List<TValue> values = new List<TValue>(_count);
-            foreach (var kvp in this) values.Add(kvp.Value);
-            return values;
-        }
-    }
-
-    /// <summary>Gets the number of key-value pairs.</summary>
-    public int Count => _count;
-
-    /// <summary>Gets whether the map is read-only, which is always false.</summary>
-    public bool IsReadOnly => false;
-
-    /// <summary>Adds a unique key and value in O(log n) time.</summary>
-    /// <param name="key">The key to add; it must not be null or already present.</param>
-    /// <param name="value">The value to associate with the key.</param>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Add(TKey key, TValue value) {
-        if (key == null) throw new ArgumentNullException(nameof(key));
-
-        Node z = new Node(key, value, NodeColor.Red);
-        Node? y = null;
-        Node? x = _root;
-        int cmp = 0;
-
-        while (x != null) {
-            y = x;
-            cmp = _comparer.Compare(key, x.Key);
-            if (cmp < 0) {
-                x = x.Left;
-            } else if (cmp > 0) {
-                x = x.Right;
-            } else {
-                throw new ArgumentException("「已存在相同的键。」");
-            }
-        }
-
-        z.Parent = y;
-        if (y == null) {
-            _root = z;
-        } else if (cmp < 0) {
-            y.Left = z;
-        } else {
-            y.Right = z;
-        }
-
-        InsertFixup(z);
-        _count++;
-    }
-
-    /// <summary>Adds a key-value pair whose key is unique in O(log n) time.</summary>
-    /// <param name="item">The pair to add; its key must not be null or already present.</param>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Add(KeyValuePair<TKey, TValue> item) {
-        Add(item.Key, item.Value);
-    }
-
-    /// <summary>Removes all key-value pairs in O(1) time.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Clear() {
-        _root = null;
-        _count = 0;
-    }
-
-    /// <summary>Determines in O(log n) time whether the map contains an equal key-value pair.</summary>
-    /// <param name="item">The pair to find; its key must not be null.</param>
-    /// <returns>Whether the map contains the key with an equal value.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Contains(KeyValuePair<TKey, TValue> item) {
-        if (item.Key == null) throw new ArgumentNullException(nameof(item.Key));
-        Node? node = FindNode(item.Key);
-        return node != null && EqualityComparer<TValue>.Default.Equals(node.Value, item.Value);
-    }
-
-    /// <summary>Determines in O(log n) time whether the map contains a key.</summary>
-    /// <param name="key">The key to find; it must not be null.</param>
-    /// <returns>Whether the map contains <paramref name="key"/>.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool ContainsKey(TKey key) {
-        if (key == null) throw new ArgumentNullException(nameof(key));
-        return FindNode(key) != null;
-    }
-
-    /// <summary>Copies all key-value pairs in ascending key order to an array in O(n) time.</summary>
-    /// <param name="array">The destination array; it must not be null and must have space for all pairs.</param>
-    /// <param name="arrayIndex">The zero-based destination offset; it must be within the array and leave at least <see cref="Count"/> slots.</param>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void CopyTo(KeyValuePair<TKey, TValue>[] array, int arrayIndex) {
-        if (array == null) throw new ArgumentNullException(nameof(array));
-        if (arrayIndex < 0 || arrayIndex > array.Length) throw new ArgumentOutOfRangeException(nameof(arrayIndex));
-        if (array.Length - arrayIndex < _count) throw new ArgumentException("「目标数组空间不足。」");
-
-        foreach (var kvp in this) {
-            array[arrayIndex++] = kvp;
-        }
-    }
-
-    /// <summary>Enumerates the key-value pairs in ascending key order in O(n) total time and O(log n) auxiliary space; the map must not be structurally modified during enumeration.</summary>
-    /// <returns>An enumerator over the sorted key-value pairs.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() {
-        if (_root == null) yield break;
-
-        var stack = new Stack<Node>();
-        var current = _root;
-
-        while (stack.Count > 0 || current != null) {
-            while (current != null) {
-                stack.Push(current);
-                current = current.Left;
-            }
-            current = stack.Pop();
-            yield return new KeyValuePair<TKey, TValue>(current.Key, current.Value);
-            current = current.Right;
-        }
-    }
-
-    /// <summary>Removes a key in O(log n) time.</summary>
-    /// <param name="key">The key to remove; it must not be null.</param>
-    /// <returns>Whether the key was present and removed.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Remove(TKey key) {
-        if (key == null) throw new ArgumentNullException(nameof(key));
-
-        Node? z = FindNode(key);
-        if (z == null) return false;
-
-        Node? y = (z.Left == null || z.Right == null) ? z : z.Successor();
-        Node? x = y!.Left ?? y.Right;
-        Node? xParent = y.Parent;
-
-        if (x != null) {
-            x.Parent = y.Parent;
-        }
-
-        if (y.Parent == null) {
-            _root = x;
-        } else if (y == y.Parent.Left) {
-            y.Parent.Left = x;
-        } else {
-            y.Parent.Right = x;
-        }
-
-        if (y != z) {
-            z.Key = y.Key;
-            z.Value = y.Value;
-        }
-
-        if (y.Color == NodeColor.Black) {
-            DeleteFixup(x, xParent);
-        }
-
-        _count--;
-        return true;
-    }
-
-    /// <summary>Removes an equal key-value pair in O(log n) time.</summary>
-    /// <param name="item">The pair to remove; its key must not be null.</param>
-    /// <returns>Whether an equal pair was present and removed.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Remove(KeyValuePair<TKey, TValue> item) {
-        Node? node = FindNode(item.Key);
-        if (node != null && EqualityComparer<TValue>.Default.Equals(node.Value, item.Value)) {
-            return Remove(item.Key);
-        }
-        return false;
-    }
+    /// <summary>Gets a mutable reference to the value associated with an existing key in O(log n) time without inserting.</summary>
+    /// <param name="key">The key to look up; it must not be null and must already exist in the map.</param>
+    /// <returns>A reference to the stored value associated with <paramref name="key"/>.</returns>
+    public ref TValue At(TKey key) => ref FindNode(key)!.Value;
 
     /// <summary>Attempts to get the value associated with a key in O(log n) time.</summary>
-    /// <param name="key">The key to find; it must not be null.</param>
+    /// <param name="key">The key to look up; it must not be null.</param>
     /// <param name="value">Receives the associated value when found, or the default value otherwise.</param>
-    /// <returns>Whether the key was found.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    /// <returns>Whether <paramref name="key"/> was found.</returns>
     public bool TryGetValue(TKey key, out TValue value) {
-        if (key == null) throw new ArgumentNullException(nameof(key));
-        Node? node = FindNode(key);
-        if (node != null) {
-            value = node.Value;
+        Node? x = FindNode(key);
+        if (x != null) {
+            value = x.Value;
             return true;
         }
         value = default!;
         return false;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    IEnumerator IEnumerable.GetEnumerator() {
-        return GetEnumerator();
+    /// <summary>Finds the position of a key in O(log n) time.</summary>
+    /// <param name="key">The key to find; it must not be null.</param>
+    /// <returns>An iterator to the matching entry, or <see cref="End"/> when the key is absent.</returns>
+    public Iterator Find(TKey key) => new(FindNode(key) ?? header);
+
+    /// <summary>Determines whether the map contains a key in O(log n) time.</summary>
+    /// <param name="key">The key to find; it must not be null.</param>
+    /// <returns>Whether <paramref name="key"/> is present.</returns>
+    public bool ContainsKey(TKey key) => FindNode(key) != null;
+
+    /// <summary>Finds the first position whose key is not less than the given key in O(log n) time.</summary>
+    /// <param name="key">The search key; it must not be null.</param>
+    /// <returns>The first matching position, or <see cref="End"/> when no such entry exists.</returns>
+    public Iterator LowerBound(TKey key) {
+        Node? x = header.Parent;
+        Node res = header;
+        while (x != null) {
+            if (comparer.Compare(key, x.Key) <= 0) {
+                res = x;
+                x = x.Left;
+            } else {
+                x = x.Right;
+            }
+        }
+        return new Iterator(res);
+    }
+
+    /// <summary>Finds the first position whose key is greater than the given key in O(log n) time.</summary>
+    /// <param name="key">The search key; it must not be null.</param>
+    /// <returns>The first matching position, or <see cref="End"/> when no such entry exists.</returns>
+    public Iterator UpperBound(TKey key) {
+        Node? x = header.Parent;
+        Node res = header;
+        while (x != null) {
+            if (comparer.Compare(key, x.Key) < 0) {
+                res = x;
+                x = x.Left;
+            } else {
+                x = x.Right;
+            }
+        }
+        return new Iterator(res);
+    }
+
+    /// <summary>Finds the half-open range of positions matching a key in O(log n) time.</summary>
+    /// <param name="key">The search key; it must not be null.</param>
+    /// <returns>A tuple of the lower bound and upper bound for <paramref name="key"/>.</returns>
+    public (Iterator Lower, Iterator Upper) EqualRange(TKey key) {
+        Node? x = header.Parent;
+        Node res = header;
+        while (x != null) {
+            int c = comparer.Compare(key, x.Key);
+            if (c < 0) {
+                res = x;
+                x = x.Left;
+            } else if (c > 0) {
+                x = x.Right;
+            } else {
+                return (new Iterator(x), new Iterator(x.Successor()));
+            }
+        }
+        return (new Iterator(res), new Iterator(res));
+    }
+
+    /// <summary>Inserts a key-value pair if the key is not already present in O(log n) time.</summary>
+    /// <param name="key">The key to insert; it must not be null.</param>
+    /// <param name="value">The value to associate with the key if inserted.</param>
+    /// <returns>The iterator to the inserted or existing entry, and whether a new entry was inserted.</returns>
+    public (Iterator Iterator, bool Inserted) Insert(TKey key, TValue value) {
+        Node? x = FindInsertPos(key, out Node p, out bool left);
+        if (x != null) return (new Iterator(x), false);
+        Node z = new(key, value);
+        LinkAndFixInsert(z, p, left);
+        return (new Iterator(z), true);
+    }
+
+    /// <summary>Inserts a key-value pair using a position hint in amortized O(1) time when the key belongs immediately before or after the hint, or O(log n) time otherwise.</summary>
+    /// <param name="hint">A valid iterator belonging to this map, including <see cref="End"/>.</param>
+    /// <param name="key">The key to insert; it must not be null.</param>
+    /// <param name="value">The value to associate with the key if inserted.</param>
+    /// <returns>The iterator to the inserted or existing entry.</returns>
+    public Iterator Insert(Iterator hint, TKey key, TValue value) {
+        if (count == 0) {
+            Node z = new(key, value);
+            LinkAndFixInsert(z, header, true);
+            return new Iterator(z);
+        }
+
+        Node h = hint.node;
+        if (h == header) {
+            Node max = header.Right!;
+            int cm = comparer.Compare(key, max.Key);
+            if (cm > 0) {
+                Node z = new(key, value);
+                LinkAndFixInsert(z, max, false);
+                return new Iterator(z);
+            }
+            if (cm == 0) return new Iterator(max);
+            return Insert(key, value).Iterator;
+        }
+
+        int c = comparer.Compare(key, h.Key);
+        if (c == 0) return hint;
+        if (c < 0) {
+            if (h == header.Left) {
+                Node z = new(key, value);
+                LinkAndFixInsert(z, h, true);
+                return new Iterator(z);
+            }
+            Node prev = h.Predecessor();
+            int cp = comparer.Compare(key, prev.Key);
+            if (cp == 0) return new Iterator(prev);
+            if (cp > 0) {
+                Node z = new(key, value);
+                if (prev.Right == null) LinkAndFixInsert(z, prev, false);
+                else LinkAndFixInsert(z, h, true);
+                return new Iterator(z);
+            }
+        } else {
+            if (h == header.Right) {
+                Node z = new(key, value);
+                LinkAndFixInsert(z, h, false);
+                return new Iterator(z);
+            }
+            Node next = h.Successor();
+            int cn = comparer.Compare(key, next.Key);
+            if (cn == 0) return new Iterator(next);
+            if (cn < 0) {
+                Node z = new(key, value);
+                if (h.Right == null) LinkAndFixInsert(z, h, false);
+                else LinkAndFixInsert(z, next, true);
+                return new Iterator(z);
+            }
+        }
+        return Insert(key, value).Iterator;
+    }
+
+    /// <summary>Inserts a key-value pair or assigns to the existing entry in O(log n) time.</summary>
+    /// <param name="key">The key to insert or update; it must not be null.</param>
+    /// <param name="value">The value to store.</param>
+    /// <returns>The iterator to the inserted or updated entry, and whether a new entry was inserted.</returns>
+    public (Iterator Iterator, bool Inserted) InsertOrAssign(TKey key, TValue value) {
+        Node? x = FindInsertPos(key, out Node p, out bool left);
+        if (x != null) {
+            x.Value = value;
+            return (new Iterator(x), false);
+        }
+        Node z = new(key, value);
+        LinkAndFixInsert(z, p, left);
+        return (new Iterator(z), true);
+    }
+
+    /// <summary>Attempts to insert a key-value pair in O(log n) time without overwriting an existing key.</summary>
+    /// <param name="key">The key to insert; it must not be null.</param>
+    /// <param name="value">The value to associate with the key if inserted.</param>
+    /// <returns>Whether a new entry was inserted.</returns>
+    public bool TryAdd(TKey key, TValue value) {
+        Node? x = FindInsertPos(key, out Node p, out bool left);
+        if (x != null) return false;
+        LinkAndFixInsert(new Node(key, value), p, left);
+        return true;
+    }
+
+    /// <summary>Adds a new key-value pair in O(log n) time.</summary>
+    /// <param name="key">The key to add; it must not be null or already present in the map.</param>
+    /// <param name="value">The value to associate with the key.</param>
+    public void Add(TKey key, TValue value) {
+        FindInsertPos(key, out Node p, out bool left);
+        LinkAndFixInsert(new Node(key, value), p, left);
+    }
+
+    /// <summary>Removes a key if present in O(log n) time.</summary>
+    /// <param name="key">The key to remove; it must not be null.</param>
+    /// <returns>Whether the key was present and removed.</returns>
+    public bool Remove(TKey key) {
+        Node? z = FindNode(key);
+        if (z == null) return false;
+        UnlinkNode(z);
+        return true;
+    }
+
+    /// <summary>Removes the entry at a valid iterator position in amortized O(1) and worst-case O(log n) time without invalidating other iterators.</summary>
+    /// <param name="pos">A dereferenceable iterator belonging to this map.</param>
+    /// <returns>An iterator to the entry following <paramref name="pos"/>, or <see cref="End"/>.</returns>
+    public Iterator Erase(Iterator pos) {
+        Node z = pos.node;
+        Node next = z.Successor();
+        UnlinkNode(z);
+        return new Iterator(next);
+    }
+
+    /// <summary>Removes all entries in a half-open iterator range in O(k + log n) time, or O(1) time when erasing the entire map.</summary>
+    /// <param name="first">The inclusive start of the range; it must belong to this map and precede or equal <paramref name="last"/>.</param>
+    /// <param name="last">The exclusive end of the range; it must belong to this map.</param>
+    /// <returns><paramref name="last"/>.</returns>
+    public Iterator Erase(Iterator first, Iterator last) {
+        if (first.node == header.Left && last.node == header) {
+            Clear();
+            return End;
+        }
+        while (first != last) first = Erase(first);
+        return last;
+    }
+
+    /// <summary>Removes all entries in O(1) time.</summary>
+    public void Clear() {
+        header.Parent = null;
+        header.Left = header;
+        header.Right = header;
+        count = 0;
+    }
+
+    /// <summary>Splices all entries from another map whose keys are not already present into this map in O(m log(n + m)) time without allocating nodes.</summary>
+    /// <param name="other">The nonnull source map; entries whose keys collide with this map remain in <paramref name="other"/>.</param>
+    public void Merge(TreeMap<TKey, TValue> other) {
+        if (ReferenceEquals(this, other) || other.count == 0) return;
+        if (count == 0 && comparer.Equals(other.comparer)) {
+            Node root = other.header.Parent!;
+            header.Parent = root;
+            root.Parent = header;
+            header.Left = other.header.Left;
+            header.Right = other.header.Right;
+            count = other.count;
+            other.Clear();
+            return;
+        }
+
+        Node cur = other.header.Left!;
+        while (cur != other.header) {
+            Node next = cur.Successor();
+            if (FindInsertPos(cur.Key, out Node p, out bool left) == null) {
+                other.UnlinkNode(cur);
+                LinkAndFixInsert(cur, p, left);
+            }
+            cur = next;
+        }
+    }
+
+    /// <summary>Returns an enumerator over all entries in ascending key order in O(n) total time and O(1) auxiliary space.</summary>
+    /// <returns>An enumerator over the map entries.</returns>
+    public Enumerator GetEnumerator() => new(header.Left!, header);
+
+    /// <summary>Returns an enumerable view over a half-open iterator range in ascending key order.</summary>
+    /// <param name="first">The inclusive start of the range; it must belong to this map and precede or equal <paramref name="last"/>.</param>
+    /// <param name="last">The exclusive end of the range; it must belong to this map.</param>
+    /// <returns>An enumerable view over the range.</returns>
+    public RangeEnumerable Range(Iterator first, Iterator last) => new(first.node, last.node);
+
+    /// <summary>Returns an enumerable view over all entries in descending key order.</summary>
+    /// <returns>A descending enumerable view over the map.</returns>
+    public ReverseEnumerable Reversed() => new(header);
+
+    TValue IDictionary<TKey, TValue>.this[TKey key] {
+        get => At(key);
+        set => InsertOrAssign(key, value);
+    }
+
+    ICollection<TKey> IDictionary<TKey, TValue>.Keys {
+        get {
+            List<TKey> res = new(count);
+            for (Node p = header.Left!; p != header; p = p.Successor()) res.Add(p.Key);
+            return res;
+        }
+    }
+
+    ICollection<TValue> IDictionary<TKey, TValue>.Values {
+        get {
+            List<TValue> res = new(count);
+            for (Node p = header.Left!; p != header; p = p.Successor()) res.Add(p.Value);
+            return res;
+        }
+    }
+
+    bool ICollection<KeyValuePair<TKey, TValue>>.IsReadOnly => false;
+
+    void ICollection<KeyValuePair<TKey, TValue>>.Add(KeyValuePair<TKey, TValue> item) => Add(item.Key, item.Value);
+
+    bool ICollection<KeyValuePair<TKey, TValue>>.Contains(KeyValuePair<TKey, TValue> item) {
+        Node? x = FindNode(item.Key);
+        return x != null && EqualityComparer<TValue>.Default.Equals(x.Value, item.Value);
+    }
+
+    void ICollection<KeyValuePair<TKey, TValue>>.CopyTo(KeyValuePair<TKey, TValue>[] array, int arrayIndex) {
+        for (Node p = header.Left!; p != header; p = p.Successor()) {
+            array[arrayIndex++] = new KeyValuePair<TKey, TValue>(p.Key, p.Value);
+        }
+    }
+
+    bool ICollection<KeyValuePair<TKey, TValue>>.Remove(KeyValuePair<TKey, TValue> item) {
+        Node? x = FindNode(item.Key);
+        if (x == null || !EqualityComparer<TValue>.Default.Equals(x.Value, item.Value)) return false;
+        UnlinkNode(x);
+        return true;
+    }
+
+    IEnumerator<KeyValuePair<TKey, TValue>> IEnumerable<KeyValuePair<TKey, TValue>>.GetEnumerator() => GetEnumerator();
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    private Node? FindNode(TKey key) {
+        Node? x = header.Parent;
+        while (x != null) {
+            int c = comparer.Compare(key, x.Key);
+            if (c < 0) x = x.Left;
+            else if (c > 0) x = x.Right;
+            else return x;
+        }
+        return null;
+    }
+
+    private Node? FindInsertPos(TKey key, out Node parent, out bool insertLeft) {
+        Node? x = header.Parent;
+        parent = header;
+        insertLeft = true;
+        while (x != null) {
+            parent = x;
+            int c = comparer.Compare(key, x.Key);
+            if (c < 0) {
+                x = x.Left;
+                insertLeft = true;
+            } else if (c > 0) {
+                x = x.Right;
+                insertLeft = false;
+            } else {
+                return x;
+            }
+        }
+        return null;
+    }
+
+    private void RotateLeft(Node x) {
+        Node y = x.Right!;
+        x.Right = y.Left;
+        if (y.Left != null) y.Left.Parent = x;
+        Node p = x.Parent!;
+        y.Parent = p;
+        if (p == header) header.Parent = y;
+        else if (x == p.Left) p.Left = y;
+        else p.Right = y;
+        y.Left = x;
+        x.Parent = y;
+    }
+
+    private void RotateRight(Node x) {
+        Node y = x.Left!;
+        x.Left = y.Right;
+        if (y.Right != null) y.Right.Parent = x;
+        Node p = x.Parent!;
+        y.Parent = p;
+        if (p == header) header.Parent = y;
+        else if (x == p.Right) p.Right = y;
+        else p.Left = y;
+        y.Right = x;
+        x.Parent = y;
+    }
+
+    private void LinkAndFixInsert(Node z, Node parent, bool insertLeft) {
+        z.Parent = parent;
+        z.Left = null;
+        z.Right = null;
+        z.Color = NodeColor.Red;
+
+        if (parent == header) {
+            header.Parent = z;
+            header.Left = z;
+            header.Right = z;
+        } else if (insertLeft) {
+            parent.Left = z;
+            if (parent == header.Left) header.Left = z;
+        } else {
+            parent.Right = z;
+            if (parent == header.Right) header.Right = z;
+        }
+
+        count++;
+        InsertFixup(z);
+    }
+
+    private void InsertFixup(Node z) {
+        while (z.Parent!.Color == NodeColor.Red) {
+            Node p = z.Parent!;
+            Node g = p.Parent!;
+            if (p == g.Left) {
+                Node? u = g.Right;
+                if (u != null && u.Color == NodeColor.Red) {
+                    p.Color = NodeColor.Black;
+                    u.Color = NodeColor.Black;
+                    g.Color = NodeColor.Red;
+                    z = g;
+                } else {
+                    if (z == p.Right) {
+                        z = p;
+                        RotateLeft(z);
+                        p = z.Parent!;
+                        g = p.Parent!;
+                    }
+                    p.Color = NodeColor.Black;
+                    g.Color = NodeColor.Red;
+                    RotateRight(g);
+                }
+            } else {
+                Node? u = g.Left;
+                if (u != null && u.Color == NodeColor.Red) {
+                    p.Color = NodeColor.Black;
+                    u.Color = NodeColor.Black;
+                    g.Color = NodeColor.Red;
+                    z = g;
+                } else {
+                    if (z == p.Left) {
+                        z = p;
+                        RotateRight(z);
+                        p = z.Parent!;
+                        g = p.Parent!;
+                    }
+                    p.Color = NodeColor.Black;
+                    g.Color = NodeColor.Red;
+                    RotateLeft(g);
+                }
+            }
+        }
+        header.Parent!.Color = NodeColor.Black;
+    }
+
+    private void Transplant(Node u, Node? v) {
+        Node p = u.Parent!;
+        if (p == header) header.Parent = v;
+        else if (u == p.Left) p.Left = v;
+        else p.Right = v;
+        if (v != null) v.Parent = p;
+    }
+
+    private void UnlinkNode(Node z) {
+        Node y = z;
+        NodeColor yOrigColor = y.Color;
+        Node? x;
+        Node xParent;
+
+        if (z.Left == null) {
+            x = z.Right;
+            xParent = z.Parent!;
+            Transplant(z, z.Right);
+        } else if (z.Right == null) {
+            x = z.Left;
+            xParent = z.Parent!;
+            Transplant(z, z.Left);
+        } else {
+            y = z.Right;
+            while (y.Left != null) y = y.Left;
+            yOrigColor = y.Color;
+            x = y.Right;
+
+            if (y.Parent == z) {
+                xParent = y;
+            } else {
+                xParent = y.Parent!;
+                Transplant(y, y.Right);
+                y.Right = z.Right;
+                y.Right.Parent = y;
+            }
+
+            Transplant(z, y);
+            y.Left = z.Left;
+            y.Left.Parent = y;
+            y.Color = z.Color;
+        }
+
+        count--;
+        if (count == 0) {
+            header.Parent = null;
+            header.Left = header;
+            header.Right = header;
+            return;
+        }
+
+        if (header.Left == z) {
+            if (x != null) {
+                Node m = x;
+                while (m.Left != null) m = m.Left;
+                header.Left = m;
+            } else {
+                header.Left = xParent;
+            }
+        }
+        if (header.Right == z) {
+            if (x != null) {
+                Node m = x;
+                while (m.Right != null) m = m.Right;
+                header.Right = m;
+            } else {
+                header.Right = xParent;
+            }
+        }
+        if (yOrigColor == NodeColor.Black) DeleteFixup(x, xParent);
+    }
+
+    private void DeleteFixup(Node? x, Node xParent) {
+        while (x != header.Parent && (x == null || x.Color == NodeColor.Black)) {
+            if (x == xParent.Left) {
+                Node w = xParent.Right!;
+                if (w.Color == NodeColor.Red) {
+                    w.Color = NodeColor.Black;
+                    xParent.Color = NodeColor.Red;
+                    RotateLeft(xParent);
+                    w = xParent.Right!;
+                }
+                if ((w.Left == null || w.Left.Color == NodeColor.Black) &&
+                    (w.Right == null || w.Right.Color == NodeColor.Black)) {
+                    w.Color = NodeColor.Red;
+                    x = xParent;
+                    xParent = x.Parent!;
+                } else {
+                    if (w.Right == null || w.Right.Color == NodeColor.Black) {
+                        w.Left!.Color = NodeColor.Black;
+                        w.Color = NodeColor.Red;
+                        RotateRight(w);
+                        w = xParent.Right!;
+                    }
+                    w.Color = xParent.Color;
+                    xParent.Color = NodeColor.Black;
+                    w.Right!.Color = NodeColor.Black;
+                    RotateLeft(xParent);
+                    break;
+                }
+            } else {
+                Node w = xParent.Left!;
+                if (w.Color == NodeColor.Red) {
+                    w.Color = NodeColor.Black;
+                    xParent.Color = NodeColor.Red;
+                    RotateRight(xParent);
+                    w = xParent.Left!;
+                }
+                if ((w.Right == null || w.Right.Color == NodeColor.Black) &&
+                    (w.Left == null || w.Left.Color == NodeColor.Black)) {
+                    w.Color = NodeColor.Red;
+                    x = xParent;
+                    xParent = x.Parent!;
+                } else {
+                    if (w.Left == null || w.Left.Color == NodeColor.Black) {
+                        w.Right!.Color = NodeColor.Black;
+                        w.Color = NodeColor.Red;
+                        RotateLeft(w);
+                        w = xParent.Left!;
+                    }
+                    w.Color = xParent.Color;
+                    xParent.Color = NodeColor.Black;
+                    w.Left!.Color = NodeColor.Black;
+                    RotateRight(xParent);
+                    break;
+                }
+            }
+        }
+        if (x != null) x.Color = NodeColor.Black;
     }
 }
