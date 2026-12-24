@@ -21,9 +21,9 @@ public class Graph<TDir, TWeight> where TDir: struct, IGraphDirection<TDir> {
 
     /// <summary>Creates a graph with the given number of vertices and initial edge capacity.</summary>
     /// <param name="vertexCount">The nonnegative number of vertices.</param>
-    /// <param name="edgeCapacity">The nonnegative initial capacity for stored directed edges.</param>
+    /// <param name="edgeCapacity">The nonnegative initial capacity in edges before applying the direction's storage multiplier.</param>
     public Graph(int vertexCount, int edgeCapacity) {
-        _core = new(vertexCount, edgeCapacity);
+        _core = new(vertexCount, edgeCapacity * TDir.EdgeMultiplier);
     }
 
     /// <summary>Gets the number of vertices.</summary>
