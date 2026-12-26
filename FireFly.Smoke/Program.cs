@@ -33,6 +33,26 @@ if (fg.CycleCount != 1 || fg.Jump(4, 100) != 2 || fg.Distance(4, 2) != 4 ||
     throw new InvalidOperationException("The FireFly functional graph smoke check failed.");
 }
 
+Graph<Undirected, NoWeight> tg = new(5, 4);
+tg.AddEdge(0, 1);
+tg.AddEdge(1, 2);
+tg.AddEdge(2, 3);
+tg.AddEdge(1, 4);
+Tree tr = tg.ToTree(0);
+SvLca sv = tr.ToFastLca();
+int[] tDiff = new int[5];
+tr.AddVertexPath(tDiff, 3, 4, sv.Lca(3, 4), 1);
+tr.PropagateUp(tDiff);
+int segVerts = 0, dirVerts = 0, dfsEvents = 0;
+foreach (var (l, r) in tr.GetPath(3, 4)) segVerts += r - l;
+foreach (var (l, r, _) in tr.GetDirectedPath(3, 4)) dirVerts += r - l;
+foreach (var _ in tr.GetDfs()) ++dfsEvents;
+CentroidTree ct = tg.ToCentroidTree();
+EdgeCentroidTree ect = tg.Binarize().ToEdgeCentroidTree();
+if (sv.Lca(3, 4) != 1 || tr.Jump(3, 4, 2) != 1 || tDiff[1] != 1 ||
+    segVerts != 4 || dirVerts != 4 || dfsEvents != 10 || ct.Count != 5 || ect.SplitCount < 4) {
+    throw new InvalidOperationException("The FireFly tree smoke check failed.");
+}
 
 BufferedReader br = new(Console.OpenStandardInput(), 1 << 16);
 BufferedWriter bw = new();
