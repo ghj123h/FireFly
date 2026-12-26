@@ -1,6 +1,7 @@
 using System;
 using AtCoder;
 using FireFly;
+using FireFly.DS;
 using FireFly.Graph;
 using FireFly.IO;
 
@@ -25,6 +26,13 @@ if (sieve.Primes.Length != 5 || sieve.Phi()[12] != 4 || sieve.Mu()[12] != 0 ||
     sieve.Sigma<StaticModInt<Mod998244353>>(2)[12] != 210) {
     throw new InvalidOperationException("The FireFly linear sieve smoke check failed.");
 }
+
+FunctionalGraph fg = new([1, 2, 0, 0, 3]);
+if (fg.CycleCount != 1 || fg.Jump(4, 100) != 2 || fg.Distance(4, 2) != 4 ||
+    fg.TreeLca(4, 3) != 3 || fg.MeetTime(4, 1) != 2 || fg.JumpAll(2)[4] != 0) {
+    throw new InvalidOperationException("The FireFly functional graph smoke check failed.");
+}
+
 
 BufferedReader br = new(Console.OpenStandardInput(), 1 << 16);
 BufferedWriter bw = new();
