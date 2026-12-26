@@ -9,24 +9,6 @@ public class LinearSieve {
     private readonly int[] spf;
     private readonly int[] primes;
 
-    private readonly struct PhiFunc : IMultiplicativeFunc<int> {
-        public int AtPrime(int p) => p - 1;
-
-        public int AtPrimePower(int p, int exp, int pk, int prev) => prev * p;
-    }
-
-    private readonly struct MuFunc : IMultiplicativeFunc<int> {
-        public int AtPrime(int p) => -1;
-
-        public int AtPrimePower(int p, int exp, int pk, int prev) => 0;
-    }
-
-    private readonly struct DivisorCountFunc : IMultiplicativeFunc<int> {
-        public int AtPrime(int p) => 2;
-
-        public int AtPrimePower(int p, int exp, int pk, int prev) => exp + 1;
-    }
-
     private readonly struct DivisorSumFunc : IMultiplicativeFunc<long> {
         public long AtPrime(int p) => 1L + p;
 
@@ -73,7 +55,8 @@ public class LinearSieve {
     public T[] Eval<T, TFunc>(TFunc func = default)
         where T : IMultiplyOperators<T, T, T>, IMultiplicativeIdentity<T, T>
         where TFunc : struct, IMultiplicativeFunc<T> {
-        int n = Max;
+        int[] spf = this.spf;
+        int n = spf.Length - 1;
         T[] f = new T[n + 1];
         if (n == 0) return f;
         f[1] = T.MultiplicativeIdentity;
@@ -101,15 +84,72 @@ public class LinearSieve {
 
     /// <summary>Computes Euler's totient function for integers in [0, <see cref="Max"/>] in O(n) time, with element zero equal to zero.</summary>
     /// <returns>An array of length <see cref="Max"/> plus one whose element i is phi(i) for i at least one.</returns>
-    public int[] Phi() => Eval<int, PhiFunc>();
+    public int[] Phi() {
+        int[] spf = this.spf;
+        int n = spf.Length - 1;
+        int[] f = new int[n + 1];
+        if (n == 0) return f;
+        f[1] = 1;
+        for (int i = 2; i <= n; ++i) {
+            int p = spf[i];
+            if (p == i) {
+                f[i] = p - 1;
+            } else {
+                int m = i / p;
+                f[i] = spf[m] == p ? f[m] * p : f[m] * (p - 1);
+            }
+        }
+        return f;
+    }
 
     /// <summary>Computes the Mobius function for integers in [0, <see cref="Max"/>] in O(n) time, with element zero equal to zero.</summary>
     /// <returns>An array of length <see cref="Max"/> plus one whose element i is mu(i) for i at least one.</returns>
-    public int[] Mu() => Eval<int, MuFunc>();
+    public int[] Mu() {
+        int[] spf = this.spf;
+        int n = spf.Length - 1;
+        int[] f = new int[n + 1];
+        if (n == 0) return f;
+        f[1] = 1;
+        for (int i = 2; i <= n; ++i) {
+            int p = spf[i];
+            if (p == i) {
+                f[i] = -1;
+            } else {
+                int m = i / p;
+                f[i] = spf[m] == p ? 0 : -f[m];
+            }
+        }
+        return f;
+    }
 
     /// <summary>Computes the divisor count function for integers in [0, <see cref="Max"/>] in O(n) time, with element zero equal to zero.</summary>
     /// <returns>An array of length <see cref="Max"/> plus one whose element i is the number of positive divisors of i for i at least one.</returns>
-    public int[] DivisorCount() => Eval<int, DivisorCountFunc>();
+    public int[] DivisorCount() {
+        int[] spf = this.spf;
+        int n = spf.Length - 1;
+        int[] d = new int[n + 1];
+        if (n == 0) return d;
+        byte[] c = new byte[n + 1];
+        d[1] = 1;
+        for (int i = 2; i <= n; ++i) {
+            int p = spf[i];
+            if (p == i) {
+                d[i] = 2;
+                c[i] = 2;
+            } else {
+                int m = i / p;
+                if (spf[m] != p) {
+                    d[i] = d[m] << 1;
+                    c[i] = 2;
+                } else {
+                    int cm = c[m];
+                    c[i] = (byte)(cm + 1);
+                    d[i] = d[m] / cm * (cm + 1);
+                }
+            }
+        }
+        return d;
+    }
 
     /// <summary>Computes the sum of positive divisors for integers in [0, <see cref="Max"/>] in O(n) time, with element zero equal to zero.</summary>
     /// <returns>An array of length <see cref="Max"/> plus one whose element i is the sum of positive divisors of i for i at least one.</returns>
